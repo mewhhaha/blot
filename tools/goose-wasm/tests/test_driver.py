@@ -109,6 +109,32 @@ class Driver(unittest.TestCase):
         self.assertIn("exit 24", result.stderr)
         self.assert_prior_outputs()
 
+    def test_companion_data_never_replaces_a_preloaded_input(self):
+        goose = self.fake_tool(
+            "fake-goose",
+            'out = sys.argv[sys.argv.index("-o") + 1]\n'
+            'open(out, "w").write("int main(void) { return 0; }\\n")\n',
+        )
+        emcc = self.fake_tool(
+            "fake-emcc",
+            'from pathlib import Path\n'
+            'if "--version" in sys.argv:\n'
+            '    print("emcc (Emscripten) ' + VERSION + '")\n'
+            '    sys.exit(0)\n'
+            'module = Path(sys.argv[sys.argv.index("-o") + 1])\n'
+            'module.write_text("module\\n")\n'
+            'module.with_suffix(".wasm").write_bytes(b"\\0asm\\x01\\0\\0\\0")\n'
+            'module.with_suffix(".data").write_text("generated\\n")\n',
+        )
+        asset = self.root / "program.data"
+        asset.write_text("original asset\n", encoding="utf-8")
+        result = self.build(emcc=emcc, compiler=goose,
+                            extra=("--preload-file", str(asset) + "@/program.data"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("program.data would overwrite an input", result.stderr)
+        self.assertEqual(asset.read_text(encoding="utf-8"), "original asset\n")
+        self.assertFalse(self.output.exists())
+
     def test_spaces_unicode_and_module_import_from_stdin(self):
         folder = self.root / "folder with spaces żółć"
         folder.mkdir()

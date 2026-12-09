@@ -63,6 +63,12 @@ def compiler(args: argparse.Namespace) -> str:
         raise ToolError(f"{error}; run python3 {HERE / 'bootstrap.py'} first") from error
 
 
+def preload_source(item: str) -> Path:
+    # Emscripten escapes a literal @ as @@; a single @ starts the virtual path.
+    source = re.split(r"(?<!@)@(?!@)", item, maxsplit=1)[0].replace("@@", "@")
+    return Path(source).expanduser().resolve()
+
+
 def frontend(args: argparse.Namespace, goose: str, output: Path | None) -> list[str]:
     source = args.source.expanduser().resolve()
     if not source.is_file():
@@ -115,14 +121,15 @@ def build(args: argparse.Namespace, goose: str) -> None:
     destination = args.output.expanduser().resolve()
     if destination.suffix != ".mjs":
         raise ToolError("-o must end in .mjs; the companion .wasm is emitted beside it")
-    protected = [args.source, *args.c_source, *args.include]
+    inputs = [path.expanduser().resolve() for path in (args.source, *args.c_source, *args.include)]
+    inputs += [preload_source(item) for item in args.preload_file]
     outputs = [destination, destination.with_suffix(".wasm")]
     if args.emit_c:
         outputs.append(args.emit_c.expanduser().resolve())
         if args.emit_c.suffix != ".c":
             raise ToolError("--emit-c must end in .c")
-    if any(path.expanduser().resolve() in outputs for path in protected):
-        raise ToolError("an output path would overwrite a source or header")
+    if any(path in outputs for path in inputs):
+        raise ToolError("an output path would overwrite a source, header or preloaded file")
     destination.parent.mkdir(parents=True, exist_ok=True)
     for source in args.c_source:
         if not source.expanduser().is_file():
@@ -165,6 +172,12 @@ def build(args: argparse.Namespace, goose: str) -> None:
         with wasm.open("rb") as stream:
             if stream.read(8) != b"\0asm\x01\0\0\0":
                 raise ToolError("Emscripten output is not a WebAssembly module")
+        companions = [artifact for artifact in sorted(stage.iterdir())
+                      if artifact not in (generated, module) and artifact.is_file()]
+        for artifact in companions:
+            target = (destination.parent / artifact.name).resolve()
+            if any(target == path or path in target.parents for path in inputs):
+                raise ToolError(f"{target.name} would overwrite an input; choose another -o name")
         if args.emit_c:
             c_path = args.emit_c.expanduser().resolve()
             if c_path in (destination, destination.with_suffix(".wasm")):
@@ -174,9 +187,8 @@ def build(args: argparse.Namespace, goose: str) -> None:
             # Generate at the requested location so saved C is independently buildable.
             run(frontend(args, goose, c_path), verbose=args.verbose)
         # Publish the executable last. A failed compile leaves earlier outputs intact.
-        for artifact in sorted(stage.iterdir()):
-            if artifact not in (generated, module) and artifact.is_file():
-                artifact.replace(destination.parent / artifact.name)
+        for artifact in companions:
+            artifact.replace(destination.parent / artifact.name)
         module.replace(destination)
     print(f"Wrote {destination}")
     print(f"Wrote {destination.with_suffix('.wasm')}")

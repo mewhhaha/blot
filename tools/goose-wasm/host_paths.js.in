@@ -14,7 +14,9 @@ createGooseModule = async function (options = {}) {
       ({ fileURLToPath } = await import("node:url"));
     }
     options.locateFile = (name) => {
-      const location = new URL(name, import.meta.url);
+      // Companion names are file names, not URL syntax: keep #, ? and % literal.
+      const path = name.split("/").map(encodeURIComponent).join("/");
+      const location = new URL(path, import.meta.url);
       if (fileURLToPath) return fileURLToPath(location);
       return location.href;
     };
